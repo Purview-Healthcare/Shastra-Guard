@@ -4,6 +4,7 @@
 //    the second press (or "Lock now") locks.
 //    1.8.7: a self-update that does not install waits 6 hours before trying again (it used to retry every 90 seconds,
 //           restarting Guard each time), says why in its start report, and the swap retries the copy and checks it.
+//           Every 5-minute report also carries the computer's own time, so Shastra can correct times from a PC whose clock is wrong.
 //    1.8.6: when Shastra's window says "On break" (or not on shift), the first press locks at once.
 //  - Ctrl + Alt + L: same reminder, then lock.
 //  - At login and unlock: brings Purview Shastra to the front (opens it if closed).
@@ -948,7 +949,7 @@ class ShastraGuard : Form
         System.Windows.Forms.Timer alive = new System.Windows.Forms.Timer();
         alive.Interval = 5 * 60 * 1000;   // tell Shastra this computer is still running, every 5 minutes
         alive.Tick += delegate {
-            GuardPing("alive", null, null, null, null, null);
+            GuardPing("alive", DateTime.Now, null, null, null, null);   // 1.8.7: the computer's own time, so Shastra can tell when its clock is wrong
             if (sendFailed) ThreadPool.QueueUserWorkItem(delegate { ResendRecent(24, "after a failed send"); });
             if (markerAtStart && File.Exists(ShutdownMarker)) ThreadPool.QueueUserWorkItem(delegate { ReportShutdown("reported at start-up, retried"); });
         };

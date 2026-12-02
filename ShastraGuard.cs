@@ -5,6 +5,9 @@
 //    1.8.7: a self-update that does not install waits 6 hours before trying again (it used to retry every 90 seconds,
 //           restarting Guard each time), says why in its start report, and the swap retries the copy and checks it.
 //           Every 5-minute report also carries the computer's own time, so Shastra can correct times from a PC whose clock is wrong.
+//    1.8.8: the activity file also keeps each period in universal time and in India time. Sending the last day again at
+//           start-up uses the universal time, so a computer on any time zone (or one changed since) sends the right times.
+//           (Before, it read the local times in the new zone: on 2 Dec 2026 ten computers sent every period 11 h 30 min late.)
 //    1.8.6: when Shastra's window says "On break" (or not on shift), the first press locks at once.
 //  - Ctrl + Alt + L: same reminder, then lock.
 //  - At login and unlock: brings Purview Shastra to the front (opens it if closed).
@@ -32,7 +35,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyTitle("Purview Shastra")]
 [assembly: System.Reflection.AssemblyProduct("Purview Shastra")]
 [assembly: System.Reflection.AssemblyCompany("Purview")]
-[assembly: System.Reflection.AssemblyVersion("1.8.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.8.0")]
 
 class ShastraGuard : Form
 {
@@ -69,7 +72,7 @@ class ShastraGuard : Form
     [DllImport("kernel32.dll")] static extern bool SetProcessShutdownParameters(uint level, uint flags);
 
     const string LogPath = @"C:\Users\Public\Documents\ShastraPunchIn-log.txt";
-    public const string CurrentVersion = "1.8.7";
+    public const string CurrentVersion = "1.8.8";
     const string UpdateBase = "https://raw.githubusercontent.com/Purview-Healthcare/Shastra-Guard/main/";
     static bool updating = false;
     // ---- activity record (no-movement and screen-locked periods) ----
@@ -92,6 +95,9 @@ class ShastraGuard : Form
         return unchecked((uint)Environment.TickCount - lii.dwTime) / 1000;
     }
 
+    // India time for a universal time: the activity file shows it beside the computer's own time (India has no daylight saving)
+    static DateTime ToIst(DateTime utc) { return DateTime.SpecifyKind(utc, DateTimeKind.Unspecified).AddMinutes(330); }
+
     static void WriteActivityRow(DateTime start, DateTime end, string type)
     {
         int mins = (int)Math.Round((end - start).TotalMinutes);
@@ -99,10 +105,14 @@ class ShastraGuard : Form
         try
         {
             if (!File.Exists(ActivityCsv))
-                File.AppendAllText(ActivityCsv, "Date,Start,End,Minutes,Type,User\r\n");
-            File.AppendAllText(ActivityCsv, string.Format("{0},{1},{2},{3},{4},{5}\r\n",
-                start.ToString("yyyy-MM-dd"), start.ToString("HH:mm:ss"), end.ToString("HH:mm:ss"),
-                mins, type, Environment.UserName));
+                File.AppendAllText(ActivityCsv, "Date,Start,End,Minutes,Type,User,Start (UTC),End (UTC),Date (IST),Start (IST),End (IST)\r\n");
+            DateTime su = start.ToUniversalTime(), eu = end.ToUniversalTime(), si = ToIst(su), ei = ToIst(eu);
+            File.AppendAllText(ActivityCsv, string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}\r\n",
+                start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                start.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), end.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                mins, type, Environment.UserName,
+                su.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), eu.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture),
+                si.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), si.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), ei.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)));
         }
         catch { }
         // Also send it to Purview Shastra. "No movement" becomes idle, "Screen locked" becomes locked.
@@ -221,9 +231,21 @@ class ShastraGuard : Form
                 string kind = c[4] == "No movement" ? "idle" : (c[4] == "Screen locked" ? "locked" : null);
                 if (kind == null) continue;
                 DateTime st, en; int mins;
-                if (!DateTime.TryParse(c[0] + " " + c[1], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out st)) continue;
-                if (!DateTime.TryParse(c[0] + " " + c[2], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out en)) continue;
-                if (en < st) en = en.AddDays(1);
+                // 1.8.8: a row with its universal times is read from those, whatever time zone the computer is on now
+                if (c.Length >= 8
+                    && DateTime.TryParse(c[6].Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out st)
+                    && DateTime.TryParse(c[7].Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out en))
+                {
+                    st = DateTime.SpecifyKind(st, DateTimeKind.Utc).ToLocalTime(); en = DateTime.SpecifyKind(en, DateTimeKind.Utc).ToLocalTime();
+                }
+                else
+                {
+                    // an older row has only the computer's local time: right unless the time zone changed since (Shastra
+                    // also turns away a copy moved by a time zone gap)
+                    if (!DateTime.TryParse(c[0] + " " + c[1], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out st)) continue;
+                    if (!DateTime.TryParse(c[0] + " " + c[2], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeLocal, out en)) continue;
+                    if (en < st) en = en.AddDays(1);
+                }
                 if (en < since || !int.TryParse(c[3], out mins)) continue;
                 if (PostPing(BuildPingJson(tok, kind, en, st, en, mins, null), 8000, "resend " + kind)) sent++; else failed++;
                 if (failed > 0) break;   // still offline: try again later
